@@ -1,3 +1,4 @@
+import { loadTsCommonJs } from "./helpers/loadTsCommonJs.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -97,6 +98,7 @@ function loadSessionScanner(homePath, execFileMock) {
 			if (id === "../../shared/codexSessionMeta") return codexMeta;
 			if (id === "../pi/messageContent") return messageContent;
 			if (id === "./sessionSummaryCache") return sessionSummaryCache;
+			if (id === "./sessionScanLines") return loadTsCommonJs("src/main/sessions/sessionScanLines.ts");
 			if (id === "../wsl/WslPaths") return wslPaths;
 			if (id === "./sessionNameLine") return loadSessionNameLineModule();
 			if (id === "../logging/sharedLogger") return { getAppLogger: () => null };

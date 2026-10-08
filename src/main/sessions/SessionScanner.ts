@@ -18,6 +18,7 @@ import {
   tryRestorePathGluedHeader,
 } from "./sessionNameLine";
 import { SessionSummaryCache, type SessionFileVersion } from "./sessionSummaryCache";
+import { copyScanTextPrefix, readSessionScanLines } from "./sessionScanLines";
 
 type SessionScannerCopyKey = Extract<MainProcessTranslationKey,
   | "session.untitled"
@@ -76,6 +77,8 @@ export class SessionScanner {
    * 供子会话父路径推断作为边界。
    */
   private activeScanRoots: string[] = [];
+  /** Project refreshes share one scan budget and must not overwrite each other's active roots. */
+  private scanQueue: Promise<void> = Promise.resolve();
 
   constructor(private readonly translate: SessionScannerCopy = defaultTranslate) {}
 
@@ -279,6 +282,14 @@ export class SessionScanner {
   }
 
   async list(projectPath?: string): Promise<SessionSummary[]> {
+    const result = this.scanQueue.then(() => this.listOnce(projectPath));
+    // A failed scan must not poison subsequent refreshes; callers still receive its rejection.
+    this.scanQueue = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  /** Scan projects serially so startup cannot multiply the per-row memory budget. */
+  private async listOnce(projectPath?: string): Promise<SessionSummary[]> {
     // 匹配用路径：WSL 模式下转 /mnt/...，与会话 JSONL 内 cwd 对齐。
     const normalizedProjectPath = projectPath && this.wslConfig
       ? toWslLinuxPath(projectPath, this.wslConfig)
@@ -315,9 +326,17 @@ export class SessionScanner {
         this.summaryCacheFileSetKey = fileSetKey;
       }
 
-      const summaries = await Promise.all(files.map(file =>
-        this.readSummary(file, signal).catch(rethrowAbort(null))
-      ));
+      const summaries: Array<SessionSummary | null> = [];
+      for (const file of files) {
+        signal?.throwIfAborted();
+        summaries.push(await this.readSummary(file, signal).catch((error: unknown) => {
+          // JSON parse errors may embed private session content; log only the error category.
+          void getAppLogger()?.warn("session", "Session summary scan failed", {
+            filePath: file, error: error instanceof Error ? error.name : "UnknownError",
+          });
+          return rethrowAbort(null)(error);
+        }));
+      }
       signal?.throwIfAborted();
 
       const validSummaries = summaries.filter((summary): summary is SessionSummary => Boolean(summary));
@@ -326,9 +345,10 @@ export class SessionScanner {
         return validSummaries.sort((a, b) => b.updatedAt - a.updatedAt);
       }
       // 异步 isSameProject 过滤（自定义 sessionDir 下的文件也会按 cwd/路径归属判断）
-      const matched = await Promise.all(
-        validSummaries.map(summary => this.isSameProject(summary, normalizedProjectPath, signal))
-      );
+      const matched: boolean[] = [];
+      for (const summary of validSummaries) {
+        matched.push(await this.isSameProject(summary, normalizedProjectPath, signal));
+      }
       signal?.throwIfAborted();
       const filtered = validSummaries
         .filter((_, i) => matched[i])
@@ -1241,14 +1261,11 @@ export class SessionScanner {
     const cached = this.summaryCache.get(filePath, version);
     if (cached !== undefined) return cached;
 
-    const raw = isWsl
-      ? await this.readWslFile(filePath, signal)
-      : await readFile(filePath, "utf8");
-    const lines = raw.split(/\r?\n/).filter(Boolean);
-    if (lines.length === 0) {
-      this.summaryCache.set(filePath, version, null);
-      return null;
-    }
+    // WSL retains its existing 64 MiB transport cap; native files can exceed V8's string limit.
+    const lines = isWsl
+      ? (await this.readWslFile(filePath, signal)).split(/\r?\n/).filter(Boolean)
+      : readSessionScanLines(filePath);
+    let hasLines = false;
 
     let name: string | undefined;
     let projectPath: string | undefined;
@@ -1275,7 +1292,8 @@ export class SessionScanner {
     /** 最后一条 assistant 消息携带的 provider/model（旧格式兼容回退）。 */
     let lastAssistantModel: { provider: string; modelId: string } | undefined;
 
-    for (const line of lines) {
+    for await (const line of lines) {
+      hasLines = true;
       const entry = JSON.parse(line) as any;
       if (entry.type === "session_info") {
         // Forked sessions may contain an older copied name; only the latest marker is authoritative.
@@ -1320,14 +1338,20 @@ export class SessionScanner {
       if (message?.role) {
         messageCount += 1;
         const text = this.extractText(message.content).trim();
-        if (text && preview === emptyPreview) preview = text;
-        if (text && message.role === "user" && !firstUserText) firstUserText = text;
-        if (text && message.role === "assistant" && !firstAssistantText) firstAssistantText = text;
+        if (text && preview === emptyPreview) preview = copyScanTextPrefix(text, 160);
+        // Keep the first nonempty text, including Untitled, while detaching its bounded title.
+        if (text && message.role === "user" && !firstUserText) firstUserText = copyScanTextPrefix(this.cleanTitle(text) ?? text, 33);
+        if (text && message.role === "assistant" && !firstAssistantText) firstAssistantText = copyScanTextPrefix(this.cleanTitle(text) ?? text, 33);
         // 旧 JSONL 可能没有 model_change；从最后一条 assistant 消息回退模型。
         if (message.role === "assistant" && typeof message.provider === "string" && typeof message.model === "string") {
           lastAssistantModel = { provider: message.provider, modelId: message.model };
         }
       }
+    }
+
+    if (!hasLines) {
+      this.summaryCache.set(filePath, version, null);
+      return null;
     }
 
     // 旧会话不包含 model_change / thinking_level_change 时，
@@ -1401,7 +1425,7 @@ export class SessionScanner {
     }
 
     if (source === "codex" && codexSourcePath && !codexParentThreadId) {
-      const fallbackInfo = this.readCodexThreadInfo(codexSourcePath);
+      const fallbackInfo = await this.readCodexThreadInfo(codexSourcePath);
       if (fallbackInfo) {
         codexThreadSource = fallbackInfo.threadSource;
         codexParentThreadId = fallbackInfo.parentThreadId;
@@ -1447,16 +1471,18 @@ export class SessionScanner {
     return typeof value === "string" && value.trim() ? value.trim() : undefined;
   }
 
-  private readCodexThreadInfo(sourcePath: string) {
+  private async readCodexThreadInfo(sourcePath: string) {
     try {
       const root = this.normalize(this.codexRoot);
       const target = this.normalize(sourcePath);
       if (target !== root && !target.startsWith(`${root}/`)) return undefined;
-      for (const line of readFileSync(sourcePath, "utf8").split(/\r?\n/).filter(Boolean).slice(0, 16)) {
+      let lineCount = 0;
+      for await (const line of readSessionScanLines(sourcePath)) {
         const entry = JSON.parse(line) as any;
         if (entry.type === "session_meta" && entry.payload) {
           return getCodexSessionThreadInfo(entry.payload);
         }
+        if (++lineCount === 16) break;
       }
     } catch {
       return undefined;
@@ -1580,18 +1606,16 @@ export class SessionScanner {
     // 早期用户常在 home 目录启动 pi 再操作子项目；这类历史 session 的 cwd 是父目录，
     // 但文件内容可能明确提到当前项目。仅对父目录 session 做内容校验，避免把无关 home 会话全部展示到子项目下。
     if (!sessionProject || !projectPath.startsWith(`${sessionProject}/`)) return false;
-    const text = await this.readCachedText(filePath, signal);
-    return text.includes(projectPath);
-  }
-
-  private async readCachedText(filePath: string, signal?: AbortSignal) {
     try {
-      const raw = this.isWslPath(filePath)
-        ? await this.readWslFile(filePath, signal)
-        : readFileSync(filePath, "utf8");
-      return raw.replace(/\\/g, "/").toLowerCase();
+      const lines = this.isWslPath(filePath)
+        ? (await this.readWslFile(filePath, signal)).split(/\r?\n/)
+        : readSessionScanLines(filePath);
+      for await (const line of lines) {
+        if (line.replace(/\\/g, "/").toLowerCase().includes(projectPath)) return true;
+      }
+      return false;
     } catch {
-      return "";
+      return false;
     }
   }
 
