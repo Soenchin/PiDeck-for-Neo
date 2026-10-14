@@ -11,7 +11,7 @@ import { DailySummaryCandidateError, inspectDailySummaryCandidate } from "./dail
 export type DailySummaryReviewHandler = (request: DailySummaryReviewRequest) => Promise<string | null>;
 
 // 每日总结沿用旧流程的固定模型策略，避免跟随当前会话模型误用昂贵/不兼容模型。
-const DAILY_SUMMARY_MODEL = { provider: "Xiaomi", modelId: "mimo-v2.5-pro" } as const;
+const DAILY_SUMMARY_MODEL = { provider: "Xiaomi", modelId: "mimo-v2.6-pro" } as const;
 
 /** Creates a reviewable daily-memory candidate. It never writes memory before review approval. */
 export class DailySummaryTask {

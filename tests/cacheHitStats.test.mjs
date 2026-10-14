@@ -3,6 +3,19 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
 import vm from "node:vm";
+import { mkdtemp, writeFile, rm, appendFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { loadTsCommonJs } from "./helpers/loadTsCommonJs.mjs";
+const { SessionHistoryReader } = loadTsCommonJs("src/main/pi/SessionHistoryReader.ts");
+
+/** Exercise the production file reader rather than a second whole-text cache. */
+async function statsFixture(t) {
+	const directory = await mkdtemp(join(tmpdir(), "pideck-stats-"));
+	const reader = new SessionHistoryReader({ toHostPath: p => p, convertMessages: () => [], trimMessages: m => m, translate: () => "summary" });
+	t.after(async () => { reader.dispose(); await rm(directory, { recursive: true, force: true }); });
+	return { reader, path: join(directory, "session.jsonl"), directory };
+}
 
 /**
  * 会话缓存命中率统计（cacheHitStats）：latest = 最后一条 assistant 消息，
@@ -115,74 +128,66 @@ test("computeCacheHitStats: messageChars 统计全部消息文本（含裸 text 
 	assert.equal(stats.sampleCount, 1);
 });
 
-// ── 文件级缓存读取器（性能：避免高频 getRuntimeState 反复读文件+parse）──
+// ── 共享文件索引：保留统计口径，但不再构建第二份完整文本缓存 ──
 
-test("createCacheHitStatsReader: 文件未变化时命中缓存，不再读文件", async () => {
-	const { createCacheHitStatsReader } = loadCacheHitStats();
-	let readCount = 0;
-	let statCount = 0;
-	const meta = { size: 100, mtimeMs: 1000 };
-	const reader = createCacheHitStatsReader({
-		readFile: async () => { readCount += 1; return assistantLine(); },
-		stat: async () => { statCount += 1; return meta; },
-	});
-	const first = await reader("s1.jsonl");
-	assert.equal(readCount, 1);
-	assert.equal(first.average, 25);
-	// 再次读取：size/mtime 未变 → 缓存命中，不读文件
-	const second = await reader("s1.jsonl");
-	assert.equal(readCount, 1);
-	assert.equal(second.average, 25);
+test("readCacheHitStats: 文件未变化时复用索引，不再扫描", async t => {
+	const { reader, path } = await statsFixture(t);
+	await writeFile(path, assistantLine() + "\n");
+	assert.equal((await reader.readCacheHitStats(path)).average, 25);
+	const bytes = reader.getDiagnostics().scannedBytes;
+	assert.equal((await reader.readCacheHitStats(path)).average, 25);
+	assert.equal(reader.getDiagnostics().scannedBytes, bytes);
+	assert.equal(reader.getDiagnostics().scans, 1);
 });
 
-test("createCacheHitStatsReader: 文件变化后重新解析", async () => {
-	const { createCacheHitStatsReader } = loadCacheHitStats();
-	let size = 100;
-	let content = assistantLine();
-	const reader = createCacheHitStatsReader({
-		readFile: async () => content,
-		stat: async () => ({ size, mtimeMs: size }),
-	});
-	await reader("s1.jsonl");
-	// 会话新增一条消息：size/mtime 变化 → 重读重算
-	size = 200;
-	content = [
-		assistantLine({ id: 1, usage: { input: 100, cacheRead: 100, cacheWrite: 0 } }), // 50%
-		assistantLine({ id: 2, usage: { input: 100, cacheRead: 0, cacheWrite: 100 } }), // 0%
-	].join("\n");
-	const updated = await reader("s1.jsonl");
+test("readCacheHitStats: 文件变化后重新解析", async t => {
+	const { reader, path } = await statsFixture(t);
+	await writeFile(path, assistantLine() + "\n");
+	await reader.readCacheHitStats(path);
+	await writeFile(path, [
+		assistantLine({ id: 1, usage: { input: 100, cacheRead: 100, cacheWrite: 0 } }),
+		assistantLine({ id: 2, usage: { input: 100, cacheRead: 0, cacheWrite: 100 } }),
+	].join("\n"));
+	const updated = await reader.readCacheHitStats(path);
 	assert.equal(updated.sampleCount, 2);
 	assert.equal(updated.average, 25);
 	assert.equal(updated.latest, 0);
 });
 
-test("createCacheHitStatsReader: 不同会话各自缓存互不干扰", async () => {
-	const { createCacheHitStatsReader } = loadCacheHitStats();
-	const contents = new Map([
-		["a.jsonl", assistantLine({ id: 1, usage: { input: 100, cacheRead: 50, cacheWrite: 50 } })], // 25%
-		["b.jsonl", assistantLine({ id: 2, usage: { input: 100, cacheRead: 100, cacheWrite: 0 } })], // 50%
-	]);
-	const reader = createCacheHitStatsReader({
-		readFile: async (p) => contents.get(p) ?? "",
-		stat: async (p) => ({ size: contents.get(p)?.length ?? 0, mtimeMs: 1 }),
-	});
-	const a = await reader("a.jsonl");
-	const b = await reader("b.jsonl");
-	const a2 = await reader("a.jsonl"); // 命中缓存
-	assert.equal(a.average, 25);
-	assert.equal(b.average, 50);
-	assert.equal(a2.average, 25);
+test("readCacheHitStats: 不同会话各自缓存互不干扰", async t => {
+	const { reader, path, directory } = await statsFixture(t);
+	const other = join(directory, "other.jsonl");
+	await writeFile(path, assistantLine());
+	await writeFile(other, assistantLine({ usage: { input: 100, cacheRead: 100, cacheWrite: 0 } }));
+	assert.equal((await reader.readCacheHitStats(path)).average, 25);
+	assert.equal((await reader.readCacheHitStats(other)).average, 50);
+	assert.equal((await reader.readCacheHitStats(path)).average, 25);
 });
 
-test("createCacheHitStatsReader: 文件不可读返回空统计且不缓存", async () => {
-	const { createCacheHitStatsReader } = loadCacheHitStats();
-	const reader = createCacheHitStatsReader({
-		readFile: async () => { throw new Error("ENOENT"); },
-		stat: async () => { throw new Error("ENOENT"); },
-	});
-	const result = await reader("missing.jsonl");
-	assert.equal(result.sampleCount, 0);
-	assert.equal(result.average, undefined);
+test("readCacheHitStats: 文件不可读显式失败且不缓存", async t => {
+	const { reader, path } = await statsFixture(t);
+	await assert.rejects(reader.readCacheHitStats(path), /ENOENT/);
+	assert.equal(reader.getDiagnostics().cachedIndexes, 0);
+	await writeFile(path, assistantLine());
+	assert.equal((await reader.readCacheHitStats(path)).sampleCount, 1);
+});
+
+test("readCacheHitStats: 保留全物理历史口径，不丢弃非活动分支或无 id 的旧消息", async t => {
+	const { reader, path } = await statsFixture(t);
+	const content = [assistantLine({ id: 1 }), assistantLine({ id: 2 }), JSON.stringify({ message: { role: "user", text: "legacy" } }), "bad-row"].join("\n") + "\n";
+	await writeFile(path, content);
+	const { computeCacheHitStats } = loadCacheHitStats();
+	assert.equal(json(await reader.readCacheHitStats(path)), json(computeCacheHitStats(content)));
+	assert.equal(await reader.getActiveEntryCount(path), 1);
+});
+
+test("readCacheHitStats: 完成残行后重建，避免重复计入部分消息", async t => {
+	const { reader, path } = await statsFixture(t);
+	await writeFile(path, assistantLine({ id: 1 }) + "\n" + assistantLine({ id: 2 }).slice(0, -1));
+	assert.equal((await reader.readCacheHitStats(path)).sampleCount, 1);
+	await appendFile(path, "}\n");
+	assert.equal((await reader.readCacheHitStats(path)).sampleCount, 2);
+	assert.equal((await reader.readCacheHitStats(path)).average, 25);
 });
 
 // ── 类型与接线契约 ──

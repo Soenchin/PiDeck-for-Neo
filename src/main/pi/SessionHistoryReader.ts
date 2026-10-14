@@ -5,6 +5,7 @@ import type { RpcResponse } from "./PiRpcClient";
 import type { AppLogger } from "../logging/AppLogger";
 import { SessionDisplayIndexStore, indexFromText, sessionFileVersion, type SessionDisplayEntry, type SessionDisplayIndex } from "./SessionDisplayIndex";
 import { MAX_HISTORY_PAGE_BYTES, readJsonlRow } from "./JsonlScanner";
+import { finishCacheHitStats, type CacheHitStats } from "./cacheHitStats";
 
 export type SessionArchiveData = {
   compactions: Array<{ id: string; summary: string; timestamp: string; firstKeptEntryId?: string; tokensBefore?: number }>;
@@ -82,6 +83,10 @@ export class SessionHistoryReader {
   /** Clears builders and caches without ever altering the original file. */
   dispose() { this.epoch++; this.indexStore.clear(); this.fullTextCache.clear(); }
   getDiagnostics() { return this.indexStore.diagnostics(); }
+  /** State/sidebar statistics reuse the same bounded scan as display history, including concurrent callers. */
+  async readCacheHitStats(path: string): Promise<CacheHitStats> {
+    return finishCacheHitStats((await this.getSessionDisplayIndex(path)).cacheHitStats);
+  }
   private getSessionDisplayIndex(path: string) { return this.indexStore.get(this.deps.toHostPath(path)); }
   async getActiveLeafId(path: string): Promise<string | undefined> { return (await this.getSessionDisplayIndex(path)).activeBranch.at(-1)?.id; }
   async getActiveEntryCount(path: string): Promise<number> { return (await this.getSessionDisplayIndex(path)).activeMessageEntries.length; }

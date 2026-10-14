@@ -4,6 +4,7 @@ import type { Stats } from "node:fs";
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { scanJsonl } from "./JsonlScanner";
+import { accumulateCacheHitStats, createCacheHitStatsAccumulator, type CacheHitStatsAccumulator } from "./cacheHitStats";
 
 export type SessionDisplayEntry = {
   id: string;
@@ -32,6 +33,8 @@ export type SessionDisplayIndex = {
   endsWithNewline: boolean;
   prefixDigest: string;
   metadataBytes: number;
+  /** Physical-file statistics share this snapshot, including messages on abandoned branches. */
+  cacheHitStats: CacheHitStatsAccumulator;
 };
 const INDEX_BUDGET_BYTES = 16 * 1024 * 1024;
 const CACHE_BUDGET_BYTES = 32 * 1024 * 1024;
@@ -45,9 +48,11 @@ function record(value: unknown): value is Record<string, unknown> { return Boole
 function optionalString(value: unknown): string | undefined { return typeof value === "string" ? value : undefined; }
 
 /** Malformed/unfinished JSON rows are isolated; explicit resource limits are not swallowed. */
-function parseEntry(text: string, offset: number, byteLength: number): SessionDisplayEntry | undefined {
+function parseEntry(text: string, offset: number, byteLength: number, stats: CacheHitStatsAccumulator): SessionDisplayEntry | undefined {
   let value: unknown;
   try { value = JSON.parse(text); } catch { return undefined; }
+  // Reduce statistics while the row is already parsed; never start a second whole-file read.
+  accumulateCacheHitStats(stats, value);
   if (!record(value) || typeof value.id !== "string") return undefined;
   const message = record(value.message) ? value.message : undefined;
   const summary = optionalString(value.summary);
@@ -98,16 +103,17 @@ async function hashPrefix(handle: FileHandle, size: number) {
 export function indexFromText(hostPath: string, content: string): SessionDisplayIndex {
   const entries = new Map<string, SessionDisplayEntry>();
   let offset = 0;
-  let metadataBytes = 0;
+  let metadataBytes = 64;
+  const cacheHitStats = createCacheHitStatsAccumulator();
   for (const text of content.split("\n")) {
     const bytes = Buffer.byteLength(text);
-    const entry = parseEntry(text, offset, bytes);
+    const entry = parseEntry(text, offset, bytes, cacheHitStats);
     if (entry) { entries.set(entry.id, entry); metadataBytes += entryBytes(entry); }
     if (metadataBytes > INDEX_BUDGET_BYTES) throw new Error("SESSION_METADATA_LIMIT: index budget");
     offset += bytes + 1;
   }
   const branch = activeBranch(entries);
-  return { hostPath, size: Buffer.byteLength(content), mtimeMs: 0, version: "in-memory", identity: "in-memory", entries, activeBranch: branch, activeMessageEntries: branch.filter(e => e.type === "message" && e.hasMessage), hasCompaction: branch.some(e => e.type === "compaction"), endsWithNewline: content.endsWith("\n"), prefixDigest: "", metadataBytes };
+  return { hostPath, size: Buffer.byteLength(content), mtimeMs: 0, version: "in-memory", identity: "in-memory", entries, activeBranch: branch, activeMessageEntries: branch.filter(e => e.type === "message" && e.hasMessage), hasCompaction: branch.some(e => e.type === "compaction"), endsWithNewline: content.endsWith("\n"), prefixDigest: "", metadataBytes, cacheHitStats };
 }
 
 /** Owns the single lightweight index shared by recent messages, identity, pages and compaction reads. */
@@ -177,7 +183,9 @@ export class SessionDisplayIndexStore {
         }
         const entries = append && cached ? new Map(cached.entries) : new Map<string, SessionDisplayEntry>();
         const start = append && cached ? cached.size : 0;
-        let metadataBytes = append && cached ? cached.metadataBytes : 0;
+        let metadataBytes = append && cached ? cached.metadataBytes : 64;
+        // An append snapshot must not mutate statistics still held by another reader.
+        const cacheHitStats = append && cached ? { ...cached.cacheHitStats } : createCacheHitStatsAccumulator();
         let endsWithNewline = start === version.size;
         this.scans++;
         this.scannedBytes += version.size - start;
@@ -186,7 +194,7 @@ export class SessionDisplayIndexStore {
           endsWithNewline = line.terminated;
           this.maxLineBytes = Math.max(this.maxLineBytes, line.byteLength);
           const parseStart = performance.now();
-          const entry = parseEntry(line.text, line.offset, line.byteLength);
+          const entry = parseEntry(line.text, line.offset, line.byteLength, cacheHitStats);
           this.maxParseMs = Math.max(this.maxParseMs, performance.now() - parseStart);
           if (!entry) continue;
           const previous = entries.get(entry.id);
@@ -198,7 +206,7 @@ export class SessionDisplayIndexStore {
         const prefixDigest = prefixHash.digest("hex");
         if (sessionFileVersion(await handle.stat()) !== sessionFileVersion(version) || sessionFileVersion(await stat(hostPath)) !== sessionFileVersion(version)) continue;
         const branch = activeBranch(entries);
-        return { hostPath, size: version.size, mtimeMs: version.mtimeMs, version: sessionFileVersion(version), identity: identity(version), entries, activeBranch: branch, activeMessageEntries: branch.filter(e => e.type === "message" && e.hasMessage), hasCompaction: branch.some(e => e.type === "compaction"), endsWithNewline, prefixDigest, metadataBytes };
+        return { hostPath, size: version.size, mtimeMs: version.mtimeMs, version: sessionFileVersion(version), identity: identity(version), entries, activeBranch: branch, activeMessageEntries: branch.filter(e => e.type === "message" && e.hasMessage), hasCompaction: branch.some(e => e.type === "compaction"), endsWithNewline, prefixDigest, metadataBytes, cacheHitStats };
       } finally { await handle.close(); }
     }
     throw new Error("SESSION_FILE_CHANGED: retry history read");
