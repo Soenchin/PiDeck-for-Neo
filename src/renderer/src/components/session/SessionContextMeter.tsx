@@ -5,6 +5,7 @@ import { t } from "../../i18n";
 import type { AgentRuntimeState } from "../../../../shared/types";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui-shadcn/tooltip";
 import { buildSessionStatusDetail } from "./SurfaceComponents";
+import { CodexQuotaRows } from "./CodexQuotaRows";
 
 /**
  * composer 发送按钮旁的上下文占用圆环（移植自 dsh-web ContextMeter）。
@@ -81,7 +82,7 @@ export function SessionContextMeter(props: {
 		| "cacheHitPercent" | "cacheHitAveragePercent" | "cacheHitSampleCount"
 		| "inputTokens" | "outputTokens" | "isCompacting"
 		| "cost" | "ttftMs" | "totalMs" | "tps"
-		| "cacheRead" | "cacheWrite" | "cacheTotal"
+		| "cacheRead" | "cacheWrite" | "cacheTotal" | "codexQuota" | "provider"
 	>;
 	/** 压缩上下文（原右上角紧凑徽章动作，迁入面板底部） */
 	onCompact?: () => void;
@@ -93,6 +94,10 @@ export function SessionContextMeter(props: {
 	const triggerRef = useRef<HTMLButtonElement | null>(null);
 	const panelRef = useRef<HTMLDivElement | null>(null);
 	const context = contextOccupancy(props.state);
+	const codexQuota = props.state?.codexQuota;
+	const quotaCheckedAt = codexQuota?.status === "available" ? codexQuota.checkedAt : undefined;
+	const fiveHourQuota = codexQuota?.status === "available" ? codexQuota.fiveHour : undefined;
+	const weeklyQuota = codexQuota?.status === "available" ? codexQuota.weekly : undefined;
 	const available = context !== null;
 	const segments = contextSegments(props.state);
 	const compacting = props.state?.isCompacting === true;
@@ -136,7 +141,7 @@ export function SessionContextMeter(props: {
 		positionPanel();
 		// 依赖只用原始值（对象引用每次渲染都变，会导致定位循环）：
 		// 数据更新（占用/费用/压缩态变化）或尺寸变化时重新测量定位
-	}, [open, available, context?.percent, context?.usedTokens, context?.contextWindow, props.state?.cost, props.state?.cacheHitPercent, props.state?.cacheHitAveragePercent, props.state?.isCompacting, positionPanel]);
+	}, [open, available, context?.percent, context?.usedTokens, context?.contextWindow, props.state?.cost, props.state?.cacheHitPercent, props.state?.cacheHitAveragePercent, props.state?.isCompacting, codexQuota?.status, quotaCheckedAt, fiveHourQuota?.usedPercent, fiveHourQuota?.resetAt, weeklyQuota?.usedPercent, weeklyQuota?.resetAt, positionPanel]);
 
 	// 外点 / Escape 关闭（open 期间挂一个 document 监听，dsh Menu 同款模式）
 	useEffect(() => {
@@ -293,6 +298,9 @@ export function SessionContextMeter(props: {
 								</span>
 							</div>
 						</div>
+					)}
+					{props.state?.provider === "openai-codex" && (
+						<CodexQuotaRows quota={codexQuota} />
 					)}
 					{(detail.detailRows.length > 0 || detail.replyPerfRows.length > 0) && (
 						<div className="mt-2 space-y-0.5 border-t border-border pt-2">

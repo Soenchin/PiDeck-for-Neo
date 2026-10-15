@@ -516,6 +516,14 @@ export const zhCN = {
   // composer 发送按钮旁的上下文占用圆环（dsh ContextMeter 移植）：
   // 标题括号阅读（percent 插值），figures 为 ~used / window 紧凑格式
   "sessionContext.used": "上下文已用 {percent}%",
+  "sessionContext.codexQuotaFiveHour": "5小时限额",
+  "sessionContext.codexQuotaWeekly": "每周限额",
+  "sessionContext.codexQuotaResetIn": "{hours} h {minutes} min",
+  "sessionContext.codexQuotaResetSoon": "即将重置",
+  "sessionContext.codexQuotaResetUnknown": "重置时间未知",
+  "sessionContext.codexQuotaRemaining": "剩余 {percent}%",
+  "sessionContext.codexQuotaUnavailable": "暂不可用",
+  "sessionContext.codexQuotaNotLoggedIn": "未登录 Codex",
   "sessionContext.figures": "~{used} / {window}",
   "sessionContext.conversation": "对话",
   "sessionContext.systemTools": "系统 + 工具",

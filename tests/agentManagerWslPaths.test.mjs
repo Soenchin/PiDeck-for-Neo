@@ -8,6 +8,7 @@ import vm from "node:vm";
 import { loadTsCommonJs } from "./helpers/loadTsCommonJs.mjs";
 
 const assistantResponseCaptureModule = loadTsCommonJs("src/main/pi/AssistantResponseCapture.ts");
+const codexQuotaModule = loadTsCommonJs("src/main/pi/codexQuota.ts");
 const require = createRequire(import.meta.url);
 
 function transpile(filePath) {
@@ -150,6 +151,7 @@ function loadAgentManager() {
 			if (id === "./AssistantResponseCapture") return assistantResponseCaptureModule;
 			if (id === "./streamGate") return streamGate;
 			if (id === "./cacheHitStats") return cacheHitStats;
+			if (id === "./codexQuota") return codexQuotaModule;
 			if (id === "../../shared/toolRuntimeState") return { updateActiveToolCalls: () => new Map() };
 			if (id === "../wsl/WslPaths") return wslPaths;
 			// 25fd516 起 AgentManager 引入内置扩展参数拼接；WSL 路径测试不涉及扩展加载，透传即可

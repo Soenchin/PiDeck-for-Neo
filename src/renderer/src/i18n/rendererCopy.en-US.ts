@@ -519,6 +519,14 @@ export const enUS: Record<TranslationKey, string> = {
   // Context-occupancy ring beside the send button (dsh ContextMeter port):
   // headline brackets the percent slot; figures is the ~used / window compact pair
   "sessionContext.used": "{percent}% of context used",
+  "sessionContext.codexQuotaFiveHour": "5-hour limit",
+  "sessionContext.codexQuotaWeekly": "Weekly limit",
+  "sessionContext.codexQuotaResetIn": "{hours} h {minutes} min",
+  "sessionContext.codexQuotaResetSoon": "Resetting soon",
+  "sessionContext.codexQuotaResetUnknown": "Reset time unknown",
+  "sessionContext.codexQuotaRemaining": "{percent}% remaining",
+  "sessionContext.codexQuotaUnavailable": "Unavailable",
+  "sessionContext.codexQuotaNotLoggedIn": "Codex not signed in",
   "sessionContext.figures": "~{used} / {window}",
   "sessionContext.conversation": "Conversation",
   "sessionContext.systemTools": "System + tools",

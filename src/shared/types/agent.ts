@@ -26,6 +26,24 @@ export type AgentTab = {
 	compactionCount?: number;
 };
 
+export type CodexQuotaWindow = {
+	usedPercent: number;
+	/** Unix timestamp in seconds; null when the provider omits the reset time. */
+	resetAt: number | null;
+};
+
+export type CodexQuotaState =
+	| {
+			status: "available";
+			checkedAt: number;
+			fiveHour?: CodexQuotaWindow;
+			weekly?: CodexQuotaWindow;
+	  }
+	| {
+			status: "unavailable";
+			reason: "not-logged-in" | "request-failed" | "unsupported-response";
+	  };
+
 export type AgentRuntimeState = {
 	modelName?: string;
 	provider?: string;
@@ -45,6 +63,8 @@ export type AgentRuntimeState = {
 	/** 对话消息估算 token：主进程按会话文件消息文本字符数 ÷ 4 粗估，
 	 *  用于 UI 展示「对话 vs 系统+工具」两段占比（pi 不返回 prompt 构成）。 */
 	contextMessageTokens?: number;
+	/** ChatGPT Codex account quota, independent from this session's context occupancy. */
+	codexQuota?: CodexQuotaState;
 	inputTokens?: number;
 	outputTokens?: number;
 	cacheRead?: number;

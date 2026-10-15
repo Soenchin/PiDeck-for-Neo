@@ -10,6 +10,7 @@ import vm from "node:vm";
 import { loadTsCommonJs } from "./helpers/loadTsCommonJs.mjs";
 
 const assistantResponseCaptureModule = loadTsCommonJs("src/main/pi/AssistantResponseCapture.ts");
+const codexQuotaModule = loadTsCommonJs("src/main/pi/codexQuota.ts");
 const nodeRequire = createRequire(import.meta.url);
 
 function extractMessageText(content) {
@@ -142,6 +143,7 @@ function loadAgentManagerModule() {
       if (specifier === "./AssistantResponseCapture") return assistantResponseCaptureModule;
       if (specifier === "./streamGate") return streamGateModule.exports;
       if (specifier === "./cacheHitStats") return cacheHitStatsModule.exports;
+      if (specifier === "./codexQuota") return codexQuotaModule;
       if (specifier === "../../shared/toolRuntimeState") return { updateActiveToolCalls: () => undefined };
       if (specifier === "../wsl/WslPaths") {
         return { toWindowsHostPath: (path) => path, toWslLinuxPath: (path) => path };

@@ -5,6 +5,7 @@ import { join, dirname, basename } from "node:path";
 import { homedir } from "node:os";
 import type {
 	AgentRuntimeState,
+	CodexQuotaState,
 	AgentTab,
 	AvailableModel,
 	ChatMessage,
@@ -21,6 +22,7 @@ import type {
 } from "../../shared/types";
 import { ipcChannels } from "../../shared/ipc";
 import { PiProcess } from "./PiProcess";
+import { parseCodexQuotaStatus } from "./codexQuota";
 import { listActiveBuiltInExtensionPaths } from "../extensions/builtInExtensions";
 import type { RpcResponse } from "./PiRpcClient";
 import { formatBashToolMessage } from "./bashResult";
@@ -1838,6 +1840,7 @@ export class AgentManager {
 		provider: model?.provider,
 		modelId: model?.id,
 		thinkingLevel: state?.thinkingLevel,
+		codexQuota: runtime.codexQuota,
 		isStreaming: state?.isStreaming || this.streamingAgents.has(agentId),
 		isCompacting:
 			state?.isCompacting ||
@@ -3489,6 +3492,22 @@ export class AgentManager {
 				widgetKey: String(typed.widgetKey ?? requestId),
 				widgetLines: Array.isArray(typed.widgetLines) ? typed.widgetLines : undefined,
 				widgetPlacement: typed.widgetPlacement,
+			});
+			return;
+		}
+		if (method === "setStatus" && typed.statusKey === "pideck.codexQuota") {
+			const runtime = this.agents.get(agentId);
+			if (!runtime) return;
+			if (typed.statusText == null) {
+				runtime.codexQuota = undefined;
+			} else {
+				const quota = parseCodexQuotaStatus(typed.statusText);
+				if (!quota) return;
+				runtime.codexQuota = quota;
+			}
+			this.emit(ipcChannels.agentsRuntimeState, {
+				agentId,
+				state: { codexQuota: runtime.codexQuota },
 			});
 			return;
 		}
@@ -5144,4 +5163,5 @@ export class AgentManager {
 type AgentRuntime = {
 	tab: AgentTab;
 	process: PiProcess;
+	codexQuota?: CodexQuotaState;
 };
