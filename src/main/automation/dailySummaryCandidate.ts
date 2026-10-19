@@ -17,8 +17,8 @@ export interface DailySummaryCandidateDiagnostics {
 	tagMode: "literal-text" | "legacy-display";
 	/** Trimmed UTF-16 length; null when malformed legacy tags make extraction unreliable. */
 	remainingCharacters: number | null;
-	stage: "completion" | "tag-structure" | "final-body" | "accepted";
-	reason: TagIssue | "missing-assistant" | "output-limit" | "unfinished-response" | "structured-body-unavailable" | "empty-body" | null;
+	stage: "completion" | "tag-structure" | "final-body" | "content-shape" | "accepted";
+	reason: TagIssue | "missing-assistant" | "output-limit" | "unfinished-response" | "structured-body-unavailable" | "empty-body" | "tool-call-leak" | null;
 }
 
 type CandidateInspection =
@@ -78,6 +78,13 @@ export function inspectDailySummaryCandidate(
 		diagnostics.reason = "empty-body";
 		return { ok: false, code: "incomplete", diagnostics };
 	}
+	// 有些模型把工具调用当纯文本吐出来（<tool_call><function=bash><parameter=...），
+	// pi 不会执行它，整段 markup 就会被当成“总结正文”送进审核（2026-10-19 现场）。
+	if (leaksToolCall(summary)) {
+		diagnostics.stage = "content-shape";
+		diagnostics.reason = "tool-call-leak";
+		return { ok: false, code: "invalid-output", diagnostics };
+	}
 	return { ok: true, summary, diagnostics };
 }
 
@@ -110,6 +117,24 @@ function stripLegacyThinking(source: string): { text: string; issue: TagIssue | 
 	}
 	if (!issue && openTag) issue = "unclosed-tag";
 	return { text: issue ? "" : (text + source.slice(cursor)).trim(), issue };
+}
+
+/**
+ * 模型把工具调用当纯文本吐出来时的标记：pi 只执行真正的 tool_call 事件，
+ * 这些 markup 一旦落进正文就是垃圾候选，绝不能送进审核。
+ */
+const TOOL_CALL_MARKERS = [
+	/<\s*tool_call\b/i,
+	/<\s*\/?\s*toolcall\b/i,
+	/<\s*function\s*=/i,
+	/<\s*parameter\s*=/i,
+	/<\s*\/?\s*invoke\b/i,
+	/<\s*\/?\s*antml:invoke\b/i,
+	/<\|tool_call\|>/i,
+];
+
+function leaksToolCall(text: string): boolean {
+	return TOOL_CALL_MARKERS.some((pattern) => pattern.test(text));
 }
 
 /** Never allow an arbitrary provider string into diagnostic logs. */

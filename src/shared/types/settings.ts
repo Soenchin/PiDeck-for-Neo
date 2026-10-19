@@ -62,7 +62,7 @@ export const DEFAULT_AUTOMATION_SETTINGS: AutomationSettings = {
 	},
 };
 
-export type DailySummaryFailureCode = "output-limit" | "incomplete" | "agent-error" | "no-activity";
+export type DailySummaryFailureCode = "output-limit" | "incomplete" | "invalid-output" | "agent-error" | "no-activity";
 
 /** 手动触发只回执是否受理；候选和错误由审核事件、automation 日志呈现。 */
 export type DailySummaryRunResult = {

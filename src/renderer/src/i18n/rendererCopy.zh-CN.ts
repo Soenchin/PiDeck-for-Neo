@@ -1862,6 +1862,7 @@ export const zhCN = {
   "automation.daily.minTurnsDesc": "当天少于此轮数时不生成总结，避免零碎聊天打扰你。",
   "automation.failure.output-limit": "每日总结触及模型输出上限，结果不完整，未进入审核或保存。请查看 automation 日志后重试。",
   "automation.failure.incomplete": "每日总结没有完整的最终正文（可能只有思考或响应未完成），未进入审核或保存。请重试。",
+  "automation.failure.invalid-output": "每日总结的正文不是可用文本（模型把工具调用当成文字吐了出来），未进入审核或保存。请重试或换一个支持工具调用的模型。",
   "automation.failure.agent-error": "每日总结生成失败，请在应用日志 automation 分类查看原因。",
   "automation.failure.no-activity": "每日总结已跳过：当天有效用户消息不足，详情见 automation 日志。",
   "automation.daily.runNow": "立即生成候选",

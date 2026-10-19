@@ -31,3 +31,23 @@ test('never falls back to an earlier answer if the latest assistant failed or is
   assert.throws(() => extractDailySummaryCandidate([message('Previous answer'), message('', 'length')]), error => error.code === 'output-limit');
   assert.throws(() => extractDailySummaryCandidate([message('Previous answer'), message('')]), error => error.code === 'incomplete');
 });
+
+// 2026-10-19 现场：模型把工具调用当纯文本吐出，612 字的 markup 直接进了审核。
+const leakedToolCalls = [
+  'wwwwwwwwwww<tool_call><function=bash><parameter=command>cd /tmp && ls</parameter></function></tool_call>',
+  '<tool_call>{"name":"read","arguments":{}}</tool_call>',
+  '<function=read><parameter=path>/tmp/a.jsonl</parameter></function>',
+  '<antml:invoke name="read"><parameter name="path">/tmp/a</parameter></antml:invoke>',
+  '我先读文件<|tool_call|>{"name":"read"}',
+];
+
+for (const text of leakedToolCalls) {
+  test(`rejects tool-call markup leaked into the body: ${text.slice(0, 28)}`, () => {
+    assert.throws(() => extractDailySummaryCandidate([message(text)]), error => error.code === 'invalid-output');
+  });
+}
+
+test('keeps normal summaries that merely mention functions or tools', () => {
+  const body = '# 2026-10-19\n- 用 `function` 关键字重构了 read 工具调用链，<parameter> 只是文档里的示例。';
+  assert.equal(extractDailySummaryCandidate([message(body)]), body);
+});

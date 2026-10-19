@@ -1887,6 +1887,7 @@ export const enUS: Record<TranslationKey, string> = {
   "automation.daily.minTurnsDesc": "Skip the summary below this number of user turns to avoid interrupting you for fragments.",
   "automation.failure.output-limit": "Daily summary reached the output limit. The incomplete result was not offered for review or saving. Check automation logs before retrying.",
   "automation.failure.incomplete": "Daily summary has no complete final answer (reasoning only or unfinished response). It was not offered for review or saving. Please retry.",
+  "automation.failure.invalid-output": "Daily summary body is not usable text (the model emitted tool-call markup as plain text). It was not offered for review or saving. Retry or switch to a model with working tool calls.",
   "automation.failure.agent-error": "Daily summary generation failed. Check automation in the application logs.",
   "automation.failure.no-activity": "Daily summary skipped: not enough valid user messages today. See automation logs for details.",
   "automation.daily.runNow": "Generate candidate now",
