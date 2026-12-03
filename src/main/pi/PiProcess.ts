@@ -70,12 +70,19 @@ type PiProcessOptions = {
 
 type VersionCacheEntry =
   | { status: "pending"; promise: Promise<boolean> }
-  | { status: "done"; ok: boolean; minorVersion: number | null };
+  | {
+      status: "done";
+      ok: boolean;
+      version: string | null;
+      minorVersion: number | null;
+    };
 
 export class PiProcess extends EventEmitter {
   private proc?: ChildProcessWithoutNullStreams;
   private rpc?: PiRpcClient;
-  /** 从 --version 解析出的次版本号（第二段），用于启动诊断和信任标志兼容性判断。 */
+  /** 从 --version 解析出的版本号字符串，用于启动诊断和信任标志兼容性判断。 */
+  private piVersion: string | null = null;
+  /** 从 --version 解析出的次版本号（保留向后兼容与日志字段）。 */
   private piMinorVersion: number | null = null;
   /**
    * pi --version 只用于启动失败后的诊断，不应阻塞真正的 RPC 进程启动。
@@ -84,13 +91,46 @@ export class PiProcess extends EventEmitter {
   private static readonly versionCache = new Map<string, VersionCacheEntry>();
 
   /**
-   * --approve/--no-approve 信任标志在 pi 0.79.0 引入。
-   * 检查次版本号是否 >= 79（当前 pi 版本为 0.x.y，次版本号对应第二段）。
-   * 未来 pi 升级到 1.x+ 后需要同步更新此检查。
+   * 比较语义化版本号是否 >= 目标版本。
+   * 支持 "0.85.1", "1.5.2", "0.79.0", "v1.5.2" 等。
    */
-  private static versionSupportsTrustFlags(minorVersion: number | null): boolean {
-    if (minorVersion === null) return false;
-    return minorVersion >= 79;
+  static isVersionAtLeast(version: string | null | undefined, target: string): boolean {
+    if (!version) return false;
+    const parse = (v: string): number[] => {
+      const clean = v.trim().replace(/^v/i, "");
+      const main = clean.split("-")[0] ?? "";
+      const parts = main.split(".").map((p) => {
+        const n = parseInt(p, 10);
+        return Number.isFinite(n) ? n : 0;
+      });
+      while (parts.length < 3) parts.push(0);
+      return parts;
+    };
+
+    const vParts = parse(version);
+    const tParts = parse(target);
+    const maxLen = Math.max(vParts.length, tParts.length);
+    for (let i = 0; i < maxLen; i++) {
+      const a = vParts[i] ?? 0;
+      const b = tParts[i] ?? 0;
+      if (a > b) return true;
+      if (a < b) return false;
+    }
+    return true;
+  }
+
+  /**
+   * --approve/--no-approve 信任标志在 pi 0.79.0 引入。
+   * 检查版本是否 >= 0.79.0。
+   */
+  static versionSupportsTrustFlags(version: string | number | null | undefined): boolean {
+    if (version === null || version === undefined || version === "") return false;
+    if (typeof version === "number") {
+      return version >= 79;
+    }
+    const parsed = PiProcess.parseVersion(version);
+    if (!parsed) return false;
+    return PiProcess.isVersionAtLeast(parsed, "0.79.0");
   }
 
   /**
@@ -269,7 +309,8 @@ export class PiProcess extends EventEmitter {
     if (trustOverride) {
       await this.ensureVersionCheck(command);
       const cached = PiProcess.versionCache.get(command);
-      if (cached?.status === "done" && PiProcess.versionSupportsTrustFlags(cached.minorVersion)) {
+      const versionToCheck = cached?.status === "done" ? (cached.version ?? cached.minorVersion) : null;
+      if (cached?.status === "done" && PiProcess.versionSupportsTrustFlags(versionToCheck)) {
         if (trustOverride === "approve") finalPiArgs.push("--approve");
         else if (trustOverride === "no-approve") finalPiArgs.push("--no-approve");
       }
@@ -309,7 +350,10 @@ export class PiProcess extends EventEmitter {
     // 初始化诊断信息。信任场景的版本检测已在上方同步完成。
     // 非信任场景仍异步触发，不阻塞 RPC 启动。
     const cachedVersion = PiProcess.versionCache.get(command);
-    this.piMinorVersion = cachedVersion?.status === "done" ? cachedVersion.minorVersion : this.piMinorVersion;
+    if (cachedVersion?.status === "done") {
+      this.piVersion = cachedVersion.version;
+      this.piMinorVersion = cachedVersion.minorVersion;
+    }
     this.diagnostics = {
       command: command,
       args: finalArgs,
@@ -474,6 +518,7 @@ export class PiProcess extends EventEmitter {
   private ensureVersionCheck(command: string): Promise<boolean> {
     const cached = PiProcess.versionCache.get(command);
     if (cached?.status === "done") {
+      this.piVersion = cached.version;
       this.piMinorVersion = cached.minorVersion;
       if (this.diagnostics?.command === command) this.diagnostics.versionCheck = cached.ok;
       return Promise.resolve(cached.ok);
@@ -490,11 +535,14 @@ export class PiProcess extends EventEmitter {
         windowsVerbatimArguments: invocation.windowsVerbatimArguments,
       }, (error, stdout) => {
         const ok = !error;
-        const minorVersion = ok ? this.parseMinorVersion(stdout.trim()) : 0;
-        PiProcess.versionCache.set(command, { status: "done", ok, minorVersion });
+        const raw = stdout ? stdout.trim() : "";
+        const version = ok ? PiProcess.parseVersion(raw) : null;
+        const minorVersion = ok ? this.parseMinorVersion(raw) : 0;
+        PiProcess.versionCache.set(command, { status: "done", ok, version, minorVersion });
+        this.piVersion = version;
         this.piMinorVersion = minorVersion;
         if (this.diagnostics?.command === command) this.diagnostics.versionCheck = ok;
-        this.emit("version-check", { ok, minorVersion });
+        this.emit("version-check", { ok, version, minorVersion });
         resolve(ok);
       });
     });
@@ -503,7 +551,18 @@ export class PiProcess extends EventEmitter {
   }
 
   /**
-   * 从 pi 的版本号字符串提取次版本号（第二段），用于信任标志兼容性判断。
+   * 从 pi 的版本号输出中提取完整语义化版本字符串。
+   * 支持 "0.85.1", "1.5.2", "v1.5.2" 等格式。
+   */
+  static parseVersion(version: string): string | null {
+    if (!version) return null;
+    const trimmed = version.trim();
+    const match = trimmed.match(/(?:^|\s|v)(\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?)/);
+    return match ? match[1] : null;
+  }
+
+  /**
+   * 从 pi 的版本号字符串提取次版本号（第二段），保留供日志和向下兼容。
    * 格式通常为 "0.79.4"，返回 79。
    */
   private parseMinorVersion(version: string): number {

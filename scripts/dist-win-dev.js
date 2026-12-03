@@ -22,9 +22,9 @@ execSync("npm run build", {
 	env: { ...process.env, PIDECK_DEV_BUILD: "1" },
 });
 
-console.log(`\n[2/3] electron-builder --win nsis …`);
+console.log(`\n[2/3] electron-builder --win nsis portable …`);
 execSync(
-	`npx electron-builder --win nsis --config.productName=PiDeckDev --config.appId=com.ayuayue.pi-desktop-dev`,
+	`npx electron-builder --win nsis portable --config.productName=PiDeckDev --config.appId=com.ayuayue.pi-desktop-dev`,
 	{ cwd: root, stdio: "inherit", shell: true },
 );
 
